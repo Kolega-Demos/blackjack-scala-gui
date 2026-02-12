@@ -11,6 +11,7 @@ import akka.management.cluster.bootstrap.ClusterBootstrap
 import akka.management.scaladsl.AkkaManagement
 import blackjack.model.User
 import blackjack.protocol.JsonSerializable
+import blackjack.validation.ValidationUtils
 import com.typesafe.config.ConfigFactory
 import scalafx.collections.ObservableHashSet
 
@@ -60,14 +61,60 @@ object Server {
 
         // Client join server
         case JoinChat(name, from) =>
-          members += model.User(name, from)
-          from ! Client.Joined(members.toList.filter(y => ! unreachables.contains(y.ref.path.address)))
-          Behaviors.same
+          // Validate username and ActorRef
+          val nameValidation = ValidationUtils.validateUsername(name)
+          val refValidation = ValidationUtils.validateActorRef(from, "clientRef")
+          
+          (nameValidation, refValidation) match {
+            case (Right(validatedName), Right(validatedRef)) =>
+              // Check for duplicate usernames (case-insensitive)
+              val existingNames = members.map(_.name.toLowerCase).toSet
+              if (existingNames.contains(validatedName.toLowerCase)) {
+                ValidationUtils.logSecurityEvent("DUPLICATE_JOIN_ATTEMPT", s"User $validatedName already exists")
+                // Don't send error response - avoid username enumeration attacks
+                Behaviors.same
+              } else {
+                members += model.User(validatedName, validatedRef)
+                validatedRef ! Client.Joined(members.toList.filter(y => ! unreachables.contains(y.ref.path.address)))
+                Behaviors.same
+              }
+              
+            case (Left(nameError), _) =>
+              ValidationUtils.logValidationFailure(nameError, s"JoinChat name from ${from.path}")
+              // Log specific security concerns
+              nameError match {
+                case ValidationUtils.ValidationError.InvalidFormat(_, _) =>
+                  ValidationUtils.logSecurityEvent("MALICIOUS_USERNAME", s"Username with invalid characters attempted")
+                case ValidationUtils.ValidationError.TooLong(_, max, actual) =>
+                  ValidationUtils.logSecurityEvent("OVERSIZED_USERNAME", s"Username length $actual exceeded max $max")
+                case _ => // Other errors already logged
+              }
+              Behaviors.same
+              
+            case (_, Left(refError)) =>
+              ValidationUtils.logValidationFailure(refError, s"JoinChat ActorRef")
+              Behaviors.same
+          }
 
         // Client left server
         case Leave(name, from) =>
-          members -= model.User(name, from)
-          Behaviors.same
+          // Validate username and ActorRef before processing
+          val nameValidation = ValidationUtils.validateUsername(name)
+          val refValidation = ValidationUtils.validateActorRef(from, "clientRef")
+          
+          (nameValidation, refValidation) match {
+            case (Right(validatedName), Right(validatedRef)) =>
+              members -= model.User(validatedName, validatedRef)
+              Behaviors.same
+              
+            case (Left(nameError), _) =>
+              ValidationUtils.logValidationFailure(nameError, s"Leave name from ${from.path}")
+              Behaviors.same
+              
+            case (_, Left(refError)) =>
+              ValidationUtils.logValidationFailure(refError, s"Leave ActorRef")
+              Behaviors.same
+          }
         }
       }
   }

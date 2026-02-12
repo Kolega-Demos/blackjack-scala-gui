@@ -8,6 +8,8 @@ import akka.cluster.ClusterEvent.{MemberEvent, ReachabilityEvent, ReachableMembe
 import akka.cluster.typed._
 import blackjack.model.{CardMeta, User}
 import blackjack.protocol.JsonSerializable
+import blackjack.validation.ValidationUtils
+import blackjack.validation.ValidationUtils.ValidationResult
 import scalafx.application.Platform
 import scalafx.collections.ObservableHashSet
 
@@ -236,13 +238,66 @@ object Client {
           Behaviors.same
 
         case GiveCard(cardMeta, target) =>
-          target.ref ! Client.ReceiveCard(cardMeta)
-          Behaviors.same
-        case ReceiveCard(cardMeta) =>
-          Platform.runLater {
-            Board.control.updateCard(cardMeta)
+          // Validate card metadata and target user
+          val cardValidation = for {
+            validRank <- ValidationUtils.validateCardRank(cardMeta.card.rank)
+            validSuit <- ValidationUtils.validateCardSuit(cardMeta.card.suit)  
+            validPosition <- ValidationUtils.validateCardPosition(cardMeta.cardPosition)
+          } yield (validRank, validSuit, validPosition)
+          
+          val userValidation = ValidationUtils.validateUsername(target.name)
+          val actorRefValidation = ValidationUtils.validateActorRef(target.ref, "targetActorRef")
+          
+          (cardValidation, userValidation, actorRefValidation) match {
+            case (Right((validRank, validSuit, validPosition)), Right(validName), Right(validRef)) =>
+              // Create validated CardMeta with normalized values
+              val validatedCard = cardMeta.copy(
+                card = cardMeta.card.copy(rank = validRank, suit = validSuit),
+                cardPosition = validPosition,
+                user = cardMeta.user.copy(name = validName)
+              )
+              target.ref ! Client.ReceiveCard(validatedCard)
+              Behaviors.same
+              
+            case (Left(cardError), _, _) =>
+              ValidationUtils.logValidationFailure(cardError, s"GiveCard invalid card from ${context.self.path}")
+              ValidationUtils.logSecurityEvent("INVALID_CARD_DATA", s"Malicious card data detected: ${cardMeta.card}")
+              Behaviors.same
+              
+            case (_, Left(userError), _) =>
+              ValidationUtils.logValidationFailure(userError, s"GiveCard invalid target user from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, Left(refError)) =>
+              ValidationUtils.logValidationFailure(refError, s"GiveCard invalid ActorRef from ${context.self.path}")
+              Behaviors.same
           }
-          Behaviors.same
+        case ReceiveCard(cardMeta) =>
+          // Validate received card metadata
+          val cardValidation = for {
+            validRank <- ValidationUtils.validateCardRank(cardMeta.card.rank)
+            validSuit <- ValidationUtils.validateCardSuit(cardMeta.card.suit)
+            validPosition <- ValidationUtils.validateCardPosition(cardMeta.cardPosition)
+          } yield (validRank, validSuit, validPosition)
+          
+          cardValidation match {
+            case Right((validRank, validSuit, validPosition)) =>
+              // Create validated CardMeta with normalized values
+              val validatedCard = cardMeta.copy(
+                card = cardMeta.card.copy(rank = validRank, suit = validSuit),
+                cardPosition = validPosition
+              )
+              Platform.runLater {
+                Board.control.updateCard(validatedCard)
+              }
+              Behaviors.same
+              
+            case Left(error) =>
+              ValidationUtils.logValidationFailure(error, s"ReceiveCard from ${context.self.path}")
+              ValidationUtils.logSecurityEvent("CARD_INJECTION_ATTEMPT", s"Invalid card received: ${cardMeta.card}")
+              // Drop invalid card - don't update game state
+              Behaviors.same
+          }
 
         case AnnounceTurn(currentUser, target) =>
           target.ref ! Client.AnnounceTurnReceive(currentUser)
@@ -282,13 +337,76 @@ object Client {
           Behaviors.same
 
         case UpdateBet(target, user, amt) =>
-          target.ref ! Client.UpdateBetReceive(user, amt)
-          Behaviors.same
-        case UpdateBetReceive(user, amt) =>
-          Platform.runLater {
-            Board.control.updateBetReceive(user, amt)
+          // Validate bet amount and users
+          val amountValidation = ValidationUtils.validateBetAmount(amt)
+          val targetUserValidation = ValidationUtils.validateUsername(target.name)
+          val targetRefValidation = ValidationUtils.validateActorRef(target.ref, "targetRef")
+          val userNameValidation = ValidationUtils.validateUsername(user.name)
+          val userRefValidation = ValidationUtils.validateActorRef(user.ref, "userRef")
+          
+          (amountValidation, targetUserValidation, targetRefValidation, userNameValidation, userRefValidation) match {
+            case (Right(validAmount), Right(validTargetName), Right(validTargetRef), Right(validUserName), Right(validUserRef)) =>
+              // Create validated User objects
+              val validatedTarget = User(validTargetName, validTargetRef)
+              val validatedUser = User(validUserName, validUserRef)
+              target.ref ! Client.UpdateBetReceive(validatedUser, validAmount)
+              Behaviors.same
+              
+            case (Left(amountError), _, _, _, _) =>
+              ValidationUtils.logValidationFailure(amountError, s"UpdateBet amount from ${context.self.path}")
+              // Log potential economic manipulation attempts
+              if (amt < 0) {
+                ValidationUtils.logSecurityEvent("NEGATIVE_BET_ATTEMPT", s"Negative bet attempted: $amt")
+              } else if (amt > ValidationUtils.Limits.BET_MAX_AMOUNT) {
+                ValidationUtils.logSecurityEvent("EXCESSIVE_BET_ATTEMPT", s"Excessive bet attempted: $amt")
+              }
+              Behaviors.same
+              
+            case (_, Left(targetError), _, _, _) =>
+              ValidationUtils.logValidationFailure(targetError, s"UpdateBet target user from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, Left(targetRefError), _, _) =>
+              ValidationUtils.logValidationFailure(targetRefError, s"UpdateBet target ref from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, _, Left(userError), _) =>
+              ValidationUtils.logValidationFailure(userError, s"UpdateBet user from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, _, _, Left(userRefError)) =>
+              ValidationUtils.logValidationFailure(userRefError, s"UpdateBet user ref from ${context.self.path}")
+              Behaviors.same
           }
-          Behaviors.same
+        case UpdateBetReceive(user, amt) =>
+          // Validate bet amount and user
+          val amountValidation = ValidationUtils.validateBetAmount(amt)
+          val userNameValidation = ValidationUtils.validateUsername(user.name)
+          val userRefValidation = ValidationUtils.validateActorRef(user.ref, "userRef")
+          
+          (amountValidation, userNameValidation, userRefValidation) match {
+            case (Right(validAmount), Right(validUserName), Right(validUserRef)) =>
+              val validatedUser = User(validUserName, validUserRef)
+              Platform.runLater {
+                Board.control.updateBetReceive(validatedUser, validAmount)
+              }
+              Behaviors.same
+              
+            case (Left(amountError), _, _) =>
+              ValidationUtils.logValidationFailure(amountError, s"UpdateBetReceive amount from ${context.self.path}")
+              if (amt < 0) {
+                ValidationUtils.logSecurityEvent("NEGATIVE_BET_RECEIVED", s"Negative bet received: $amt")
+              }
+              Behaviors.same
+              
+            case (_, Left(userError), _) =>
+              ValidationUtils.logValidationFailure(userError, s"UpdateBetReceive user from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, Left(userRefError)) =>
+              ValidationUtils.logValidationFailure(userRefError, s"UpdateBetReceive user ref from ${context.self.path}")
+              Behaviors.same
+          }
 
         case ConfirmBetSend(hostRef) =>
           hostRef ! Client.ConfirmBetReceive(User(ClientMem.ownName, context.self))
@@ -309,10 +427,46 @@ object Client {
           target.ref ! Client.UpdateBalAndBetReceive(player, bal, bet)
           Behaviors.same
         case UpdateBalAndBetReceive(player, bal, bet) =>
-          Platform.runLater {
-            Board.control.updateBalAndBetReceive(player, bal, bet)
+          // Validate balance, bet amount and player
+          val balanceValidation = if (bal < 0) {
+            Left(ValidationUtils.ValidationError.NegativeValue("balance", bal))
+          } else if (bal > ValidationUtils.Limits.BET_MAX_AMOUNT * 10) { // Allow larger balances than single bets
+            Left(ValidationUtils.ValidationError.OutOfRange("balance", 0, ValidationUtils.Limits.BET_MAX_AMOUNT * 10L, bal))
+          } else {
+            Right(bal)
           }
-          Behaviors.same
+          
+          val betValidation = ValidationUtils.validateBetAmount(bet)
+          val playerNameValidation = ValidationUtils.validateUsername(player.name)
+          val playerRefValidation = ValidationUtils.validateActorRef(player.ref, "playerRef")
+          
+          (balanceValidation, betValidation, playerNameValidation, playerRefValidation) match {
+            case (Right(validBalance), Right(validBet), Right(validPlayerName), Right(validPlayerRef)) =>
+              val validatedPlayer = User(validPlayerName, validPlayerRef)
+              Platform.runLater {
+                Board.control.updateBalAndBetReceive(validatedPlayer, validBalance, validBet)
+              }
+              Behaviors.same
+              
+            case (Left(balanceError), _, _, _) =>
+              ValidationUtils.logValidationFailure(balanceError, s"UpdateBalAndBetReceive balance from ${context.self.path}")
+              if (bal < 0) {
+                ValidationUtils.logSecurityEvent("NEGATIVE_BALANCE", s"Negative balance received: $bal")
+              }
+              Behaviors.same
+              
+            case (_, Left(betError), _, _) =>
+              ValidationUtils.logValidationFailure(betError, s"UpdateBalAndBetReceive bet from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, Left(playerError), _) =>
+              ValidationUtils.logValidationFailure(playerError, s"UpdateBalAndBetReceive player from ${context.self.path}")
+              Behaviors.same
+              
+            case (_, _, _, Left(playerRefError)) =>
+              ValidationUtils.logValidationFailure(playerRefError, s"UpdateBalAndBetReceive player ref from ${context.self.path}")
+              Behaviors.same
+          }
 
         case AnnounceHouseWin(target) =>
           target.ref ! Client.AnnounceHouseWinReceive
@@ -377,9 +531,18 @@ object Client {
             }
             Behaviors.same
           case StartJoin(name) =>
-            nameOpt = Option(name)
-            remoteOpt.foreach (_ ! Server.JoinChat(name, context.self))
-            Behaviors.same
+            // Validate username before processing
+            ValidationUtils.validateUsername(name) match {
+              case Right(validatedName) =>
+                nameOpt = Option(validatedName)
+                remoteOpt.foreach(_ ! Server.JoinChat(validatedName, context.self))
+                Behaviors.same
+                
+              case Left(error) =>
+                ValidationUtils.logValidationFailure(error, s"StartJoin attempt from ${context.self.path}")
+                // Reject invalid join attempt - don't process further
+                Behaviors.same
+            }
           case Client.Joined(x) =>
             Platform.runLater {
               Lobby.control.playerJoined()

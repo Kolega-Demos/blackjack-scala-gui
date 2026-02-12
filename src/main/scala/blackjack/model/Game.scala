@@ -77,14 +77,20 @@ class Game(val isHost: Boolean,
   }
 
   def getPlayer(user: User): Option[Player] = {
-    if (playerMiddle.get.user == user) {
-      return playerMiddle
-    } else if (playerLeft.get.user == user) {
-      return playerLeft
-    } else if (playerRight.get.user == user) {
-      return playerRight
-    } else {
-      return null
+    try {
+      if (playerMiddle.isDefined && playerMiddle.get.user == user) {
+        return playerMiddle
+      } else if (playerLeft.isDefined && playerLeft.get.user == user) {
+        return playerLeft
+      } else if (playerRight.isDefined && playerRight.get.user == user) {
+        return playerRight
+      } else {
+        return None
+      }
+    } catch {
+      case _: Exception =>
+        println(s"[SECURITY] Exception while looking up player: ${user.name}")
+        return None
     }
   }
 
@@ -92,12 +98,27 @@ class Game(val isHost: Boolean,
   // Only host runs this code
   // -------------------------
   def playerConfirmBet(user: User): Unit = {
-    getPlayer(user).get.betConfirmed = true
+    // Security: Validate that user exists in this game
+    val currentPlayerOpt = getPlayer(user)
+    if (currentPlayerOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to confirm bet for non-existent user: ${user.name}")
+      return
+    }
+    
+    val currentPlayer = currentPlayerOpt.get
+    if (currentPlayer.betConfirmed) {
+      println(s"[SECURITY] Player ${user.name} attempted to confirm bet multiple times")
+      return
+    }
+    
+    currentPlayer.betConfirmed = true
+    println(s"[GAME] Player ${user.name} confirmed bet of ${currentPlayer.betAmt}")
 
     // Check all player's bet confirmed status
     var allConfirmedBetCheck = true
     for (player <- roomList) {
-      if (!getPlayer(player).get.betConfirmed) {
+      val playerOpt = getPlayer(player)
+      if (playerOpt.isEmpty || !playerOpt.get.betConfirmed) {
         allConfirmedBetCheck = false
       }
     }
@@ -185,9 +206,24 @@ class Game(val isHost: Boolean,
   }
 
   def playerHit(user: User): CardMeta = {
+    // Security: Validate that user exists in this game
+    val currentPlayerOpt = getPlayer(user)
+    if (currentPlayerOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to hit for non-existent user: ${user.name}")
+      // Return dummy card to avoid null pointer exceptions
+      return CardMeta(isPlayer = true, user, dummyCard, 0)
+    }
+    
+    // Security: Validate it's actually the user's turn
+    if (currentUser.isEmpty || currentUser.get != user) {
+      println(s"[SECURITY] Player ${user.name} attempted to hit out of turn")
+      return CardMeta(isPlayer = true, user, dummyCard, 0)
+    }
+    
     val tempCard = dealer.getCard
-    val currentPlayer = getPlayer(user).get
+    val currentPlayer = currentPlayerOpt.get
     currentPlayer.addToHand(tempCard)
+    println(s"[GAME] Player ${user.name} hit and received ${tempCard}")
 
     // If player's hand is full or above 21, no more actions
     if (currentPlayer.hand.size == maxHandSize || getHandValue(currentPlayer.hand) >= 21) {
@@ -197,18 +233,48 @@ class Game(val isHost: Boolean,
   }
 
   def playerStand(user: User): Unit = {
+    // Security: Validate that user exists in this game
+    val currentPlayerOpt = getPlayer(user)
+    if (currentPlayerOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to stand for non-existent user: ${user.name}")
+      return
+    }
+    
+    // Security: Validate it's actually the user's turn
+    if (currentUser.isEmpty || currentUser.get != user) {
+      println(s"[SECURITY] Player ${user.name} attempted to stand out of turn")
+      return
+    }
+    
+    println(s"[GAME] Player ${user.name} chose to stand")
     currentUser = None
   }
 
   def playerIncreaseBet(user: User): Int = {
-    val currentUser = getPlayer(user).get
+    // Security: Validate that user exists in this game
+    val currentUserOpt = getPlayer(user)
+    if (currentUserOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to increase bet for non-existent user: ${user.name}")
+      return -1 // Indicate failure
+    }
+    
+    val currentUser = currentUserOpt.get
     currentUser.adjustBetAmt(50)
+    println(s"[GAME] Player ${user.name} increased bet to ${currentUser.betAmt}")
     return currentUser.betAmt
   }
 
   def playerDecreaseBet(user: User): Int = {
-    val currentUser = getPlayer(user).get
+    // Security: Validate that user exists in this game
+    val currentUserOpt = getPlayer(user)
+    if (currentUserOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to decrease bet for non-existent user: ${user.name}")
+      return -1 // Indicate failure
+    }
+    
+    val currentUser = currentUserOpt.get
     currentUser.adjustBetAmt(-50)
+    println(s"[GAME] Player ${user.name} decreased bet to ${currentUser.betAmt}")
     return currentUser.betAmt
   }
 
@@ -258,10 +324,17 @@ class Game(val isHost: Boolean,
   }
 
   def getPlayerResult(user: User): String = {
-    val currentUser = getPlayer(user).get
+    // Security: Validate that user exists in this game
+    val currentUserOpt = getPlayer(user)
+    if (currentUserOpt.isEmpty) {
+      println(s"[SECURITY] Attempt to get result for non-existent user: ${user.name}")
+      return "Player not found in game!"
+    }
+    
+    val currentUser = currentUserOpt.get
     val currentUserHandValue = getHandValue(currentUser.hand)
     val dealerHandValue = getHandValue(dealer.hand)
-    //println(s"user: ${currentUserHandValue} dealer: ${dealerHandValue}")
+    println(s"[GAME] ${user.name}: ${currentUserHandValue} vs dealer: ${dealerHandValue}")
 
     if (currentUserHandValue <= 21 && currentUserHandValue > dealerHandValue) {
       adjustPlayerBalance(currentUser, isPlayerWin = true)
@@ -285,11 +358,16 @@ class Game(val isHost: Boolean,
   }
 
   def adjustPlayerBalance(player: Player, isPlayerWin: Boolean): Unit = {
+    val oldBalance = player.balance
+    val betAmount = player.betAmt
+    
     if (isPlayerWin) {
       player.balance += player.betAmt
+      println(s"[GAME] Player ${player.user.name} won: balance ${oldBalance} -> ${player.balance} (+${betAmount})")
     } else {
       player.balance -= player.betAmt
       player.adjustBetAmt(0)
+      println(s"[GAME] Player ${player.user.name} lost: balance ${oldBalance} -> ${player.balance} (-${betAmount})")
     }
   }
 

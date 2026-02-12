@@ -253,13 +253,23 @@ object Client {
           }
           Behaviors.same
         case PlayerHit(currentUser) =>
-          Platform.runLater {
-            Board.control.playerHitReceive(currentUser)
+          // Security: Validate that user exists in room list (basic validation)
+          if (roomList.contains(currentUser)) {
+            Platform.runLater {
+              Board.control.playerHitReceive(currentUser)
+            }
+          } else {
+            println(s"[SECURITY] Blocked playerHit attempt for unknown user '${currentUser.name}'")
           }
           Behaviors.same
         case PlayerStand(currentUser) =>
-          Platform.runLater {
-            Board.control.playerStandReceive(currentUser)
+          // Security: Validate that user exists in room list (basic validation)
+          if (roomList.contains(currentUser)) {
+            Platform.runLater {
+              Board.control.playerStandReceive(currentUser)
+            }
+          } else {
+            println(s"[SECURITY] Blocked playerStand attempt for unknown user '${currentUser.name}'")
           }
           Behaviors.same
 
@@ -267,8 +277,13 @@ object Client {
           hostRef ! Client.IncreaseBetReceive(User(ClientMem.ownName, context.self))
           Behaviors.same
         case IncreaseBetReceive(from) =>
-          Platform.runLater {
-            Board.control.increaseBetReceive(from)
+          // Security: Validate that user exists in room list (basic validation)
+          if (roomList.contains(from)) {
+            Platform.runLater {
+              Board.control.increaseBetReceive(from)
+            }
+          } else {
+            println(s"[SECURITY] Blocked increaseBet attempt for unknown user '${from.name}'")
           }
           Behaviors.same
 
@@ -276,8 +291,13 @@ object Client {
           hostRef ! Client.DecreaseBetReceive(User(ClientMem.ownName, context.self))
           Behaviors.same
         case DecreaseBetReceive(from) =>
-          Platform.runLater {
-            Board.control.decreaseBetReceive(from)
+          // Security: Validate that user exists in room list (basic validation)
+          if (roomList.contains(from)) {
+            Platform.runLater {
+              Board.control.decreaseBetReceive(from)
+            }
+          } else {
+            println(s"[SECURITY] Blocked decreaseBet attempt for unknown user '${from.name}'")
           }
           Behaviors.same
 
@@ -294,10 +314,15 @@ object Client {
           hostRef ! Client.ConfirmBetReceive(User(ClientMem.ownName, context.self))
           Behaviors.same
         case ConfirmBetReceive(from) =>
-          Platform.runLater {
-            Board.control.confirmBetReceive(from)
+          // Security: Validate that user exists in room list (basic validation)
+          if (roomList.contains(from)) {
+            Platform.runLater {
+              Board.control.confirmBetReceive(from)
+            }
+            from.ref ! ConfirmBetReceiveAck
+          } else {
+            println(s"[SECURITY] Blocked confirmBet attempt for unknown user '${from.name}'")
           }
-          from.ref ! ConfirmBetReceiveAck
           Behaviors.same
         case ConfirmBetReceiveAck =>
           Platform.runLater {
@@ -351,7 +376,7 @@ object Client {
       val reachabilityAdapter = context.messageAdapter(ReachabilityChange)
       Cluster(context.system).subscriptions ! Subscribe(reachabilityAdapter, classOf[ReachabilityEvent])
 
-      // (2) Create an ActorRef, AKA Receptionist Listing “adapter.”
+      // (2) Create an ActorRef, AKA Receptionist Listing "adapter."
       val listingAdapter: ActorRef[Receptionist.Listing] = context.messageAdapter { listing =>
         println(s"listingAdapter:listing: ${listing.toString}")
         Client.ListingResponse(listing) //To tell receptionist how to reply us after contacting it in step 4
